@@ -37,7 +37,7 @@ function hand(lm,W,H,i){
   const up=[8,12,16,20].map(t=>dist(p[t],p[0])>dist(p[t-2],p[0])*1.15);
   const n=up.filter(Boolean).length, gap=dist(p[4],p[8])/size;
   // separate on and off limits stop flicker; a fist is not a pinch
-  pinching[i]=dist(p[8],p[0])>size*1.1&&gap<(pinching[i]?.55:.3);
+  pinching[i]=dist(p[8],p[0])>size*.9&&gap<(pinching[i]?.75:.45);
   return {size, pinch:pinching[i], at:{x:(p[4].x+p[8].x)/2,y:(p[4].y+p[8].y)/2}, mid:p[9],
     fist:n===0&&!pinching[i], open:n===4&&!pinching[i], v:up[0]&&up[1]&&!up[2]&&!up[3],
     point:up[0]&&!up[1]&&!up[2]&&!up[3], tip:p[8]};
@@ -100,7 +100,7 @@ function loop(){
   hs.forEach((h,i)=>h.right=(res.handedness[i][0].categoryName==='Right')!==swap);
   const R=hs.find(h=>h.right), L=hs.find(h=>!h.right), both=a?.pinch&&b?.pinch;
   // A new box starts only when both pinches begin close together
-  if(both&&!making&&!grab&&idle>15&&dist(a.at,b.at)<W*.15){
+  if(both&&!making&&!grab&&idle>15){
     making={kind:shape,flip:1,x:(a.at.x+b.at.x)/2,y:(a.at.y+b.at.y)/2,w:0,h:0,d:0,yaw:.3,pitch:-.25,scale:cmPx};
     boxes.push(making); sel=null;
   }
@@ -108,10 +108,11 @@ function loop(){
     idle=0;
     if(both){
       lost=0;
-      const t={x:(a.at.x+b.at.x)/2,y:(a.at.y+b.at.y)/2,w:Math.abs(a.at.x-b.at.x),h:Math.abs(a.at.y-b.at.y)};
-      for(const k in t) making[k]+=(t[k]-making[k])*.4;
-      if(t.w>20&&t.h>20) making.flip=(a.at.x-b.at.x)*(a.at.y-b.at.y)>0?1:-1;
-      making.d=Math.min(making.w,making.h)*.6; making.scale=cmPx; say('Box ban raha hai');
+      const dx=Math.abs(a.at.x-b.at.x), dy=Math.abs(a.at.y-b.at.y);
+      const w=Math.max(dx,dy*.3,20), h=Math.max(dy,dx*.5,20);
+      Object.assign(making,{x:(a.at.x+b.at.x)/2,y:(a.at.y+b.at.y)/2,w,h,d:(w+h)/4,scale:cmPx});
+      if(dx>20&&dy>20) making.flip=(a.at.x-b.at.x)*(a.at.y-b.at.y)>0?1:-1;
+      say('Box ban raha hai');
     }else if(++lost>8){
       if(making.w<W*.05&&making.h<W*.05) boxes.pop();
       making=null; lost=0;
@@ -149,6 +150,8 @@ function loop(){
   fists=a?.fist&&b?.fist?fists+1:0;
   if(fists>20){boxes.length=0;making=sel=grab=null}
   boxes.forEach(x=>draw(g,x,W));
+  g.fillStyle='#fff'; g.font=Math.max(14,W/45)+'px system-ui';
+  g.fillText('v3 | haath: '+hs.length+' | chutki: '+hs.filter(h=>h.pinch).length,10,H-12);
   g.font='bold '+Math.max(18,W/50)+'px system-ui'; g.textAlign='center';
   NAMES.forEach((n,i)=>{
     g.fillStyle=i===shape?'#7df9ff':'rgba(0,0,0,.6)'; g.fillRect(i*W/5+4,4,W/5-8,H*.1);
@@ -162,14 +165,14 @@ function loop(){
 $('swap').onclick=()=>swap=!swap;
 $('start').onclick=async()=>{
   try{
-    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}}});
     await v.play(); $('start').disabled=true; loop();
   }catch(e){say('Camera nahi khula. Permission Allow karo.')}
 };
 try{
   const mp=await import(base+'/vision_bundle.mjs');
   model=await mp.HandLandmarker.createFromOptions(await mp.FilesetResolver.forVisionTasks(base+'/wasm'),{
-    baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+    baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},
     runningMode:'VIDEO',numHands:2});
   $('start').disabled=false; say('Ready. Start Jarvis dabao.');
 }catch(e){say('Model load nahi hua. Internet check karke reload karo.')}
