@@ -17,15 +17,15 @@ button{font:inherit;padding:8px 14px;margin-top:8px;border:0;border-radius:6px;b
 <body>
 <main>
 <div class="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div>
-<button id="start" disabled>Start Jarvis</button>
+<button id="start" disabled>Start Jarvis</button> <button id="swap">Left/right ulta hai?</button>
 <p id="s" role="status">Loading…</p>
-<p>Dono haath se chutki (angootha + pehli ungli): box banao, door le jao to bada. Chhodo to fix. Ek haath ki chutki: box pakad kar khiskao. Khula panja: box ghumao. V sign upar/neeche: gehrai (depth). Dono mutthi: sab saaf.</p>
+<p>Dono chutki paas-paas se shuru karke door le jao: box. Right ki pehli ungli box par: chuno. Phir panja khol kar mutthi: move. Mutthi 3 second bina hilaye: mitao. Left khula panja: ghumao. V sign: depth. Dono mutthi: sab saaf.</p>
 </main>
 <script type="module">
 const $=id=>document.getElementById(id), v=$('v'), c=$('c'), say=t=>$('s').textContent=t;
 const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const boxes=[], pinching=[false,false];
-let model, making=null, fists=0, vY=null, cmPx=0;
+let model, making=null, fists=0, vY=null, cmPx=0, sel=null, grab=null, idle=99, lost=0, swap=false;
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 
 function hand(lm,W,H,i){
@@ -35,7 +35,8 @@ function hand(lm,W,H,i){
   // separate on and off limits stop flicker; a fist is not a pinch
   pinching[i]=dist(p[8],p[0])>size*1.1&&gap<(pinching[i]?.55:.3);
   return {size, pinch:pinching[i], at:{x:(p[4].x+p[8].x)/2,y:(p[4].y+p[8].y)/2}, mid:p[9],
-    fist:n===0&&!pinching[i], open:n===4&&!pinching[i], v:up[0]&&up[1]&&!up[2]&&!up[3]};
+    fist:n===0&&!pinching[i], open:n===4&&!pinching[i], v:up[0]&&up[1]&&!up[2]&&!up[3],
+    point:up[0]&&!up[1]&&!up[2]&&!up[3], tip:p[8]};
 }
 
 function draw(g,b,W){
@@ -47,7 +48,7 @@ function draw(g,b,W){
     P.push([b.x+x1*k,b.y+y1*k]);
   }
   const path=ids=>{g.beginPath();ids.forEach((i,n)=>g[n?'lineTo':'moveTo'](...P[i]));g.closePath()};
-  g.strokeStyle='#7df9ff'; g.fillStyle='rgba(0,200,255,.08)'; g.lineWidth=Math.max(2,W/450);
+  g.strokeStyle=b===sel?'#ffd600':'#7df9ff'; g.fillStyle='rgba(0,200,255,.08)'; g.lineWidth=Math.max(2,W/450);
   g.shadowColor='#00e5ff'; g.shadowBlur=14;
   for(const f of [[0,1,2,3],[4,5,6,7],[0,1,5,4],[3,2,6,7]]){path(f);g.fill();g.stroke()}
   g.fillStyle='#fff';
@@ -65,41 +66,62 @@ function loop(){
   const g=c.getContext('2d'); g.clearRect(0,0,W,H);
   const res=model.detectForVideo(v,performance.now());
   const hs=res.landmarks.map((l,i)=>hand(l,W,H,i));
-  const [a,b]=hs, last=boxes.at(-1);
-  // average adult palm, wrist to middle knuckle, is taken as 9 cm
-  if(hs.length){const s=9/(hs.reduce((t,h)=>t+h.size,0)/hs.length);cmPx=cmPx?cmPx*.95+s*.05:s}
-  if(a?.pinch&&b?.pinch){
-    const t={x:(a.at.x+b.at.x)/2,y:(a.at.y+b.at.y)/2,w:Math.abs(a.at.x-b.at.x),h:Math.abs(a.at.y-b.at.y)};
-    if(!making){making={...t,d:0,yaw:.3,pitch:-.25,scale:cmPx};boxes.push(making)}
-    for(const k in t) making[k]+=(t[k]-making[k])*.4;
-    making.d=Math.min(making.w,making.h)*.6; making.scale=cmPx;
-    say('Box ban raha hai');
-  }else{
-    // wait until both pinches are released, so the new box does not get dragged
-    if(making&&!a?.pinch&&!b?.pinch) making=null;
-    const one=hs.length===1?a:null;
-    if(!making&&boxes.length){
-      const p=hs.find(h=>h.pinch);
-      if(p){
-        const near=boxes.reduce((m,x)=>dist(x,p.at)<dist(m,p.at)?x:m);
-        near.x+=(p.at.x-near.x)*.3; near.y+=(p.at.y-near.y)*.3; say('Box khiska rahe ho');
-      }else if(one?.open){
-        last.yaw+=((one.mid.x/W-.5)*5-last.yaw)*.15;
-        last.pitch+=((.5-one.mid.y/H)*3-last.pitch)*.15; say('Ghuma rahe ho');
-      }else if(one?.v){
-        if(vY!==null) last.d=Math.max(5,last.d+(vY-one.mid.y)*1.5);
-        say('Depth badal rahe ho');
-      }else say('Ready');
+  const [a,b]=hs;
+  // same left/right convention as index.html
+  hs.forEach((h,i)=>h.right=(res.handedness[i][0].categoryName==='Right')!==swap);
+  const R=hs.find(h=>h.right), L=hs.find(h=>!h.right), both=a?.pinch&&b?.pinch;
+  // A new box starts only when both pinches begin close together
+  if(both&&!making&&!grab&&idle>15&&dist(a.at,b.at)<W*.15){
+    making={x:(a.at.x+b.at.x)/2,y:(a.at.y+b.at.y)/2,w:0,h:0,d:0,yaw:.3,pitch:-.25,scale:cmPx};
+    boxes.push(making); sel=null;
+  }
+  if(making){
+    idle=0;
+    if(both){
+      lost=0;
+      const t={x:(a.at.x+b.at.x)/2,y:(a.at.y+b.at.y)/2,w:Math.abs(a.at.x-b.at.x),h:Math.abs(a.at.y-b.at.y)};
+      for(const k in t) making[k]+=(t[k]-making[k])*.4;
+      making.d=Math.min(making.w,making.h)*.6; making.scale=cmPx; say('Box ban raha hai');
+    }else if(++lost>8){
+      if(making.w<W*.05&&making.h<W*.05) boxes.pop();
+      making=null; lost=0;
     }
-    vY=one?.v?one.mid.y:null;
+  }else{
+    idle=both?0:idle+1;
+    if(R?.point&&!grab){
+      const hit=boxes.filter(x=>Math.abs(R.tip.x-x.x)<x.w/2+W*.03&&Math.abs(R.tip.y-x.y)<x.h/2+W*.03);
+      sel=hit.sort((m,n)=>m.w*m.h-n.w*n.h)[0]||null;
+      say(sel?'Box chuna gaya. Panja kholo, phir mutthi band karo':'Box par ungli rakho');
+    }
+    if(R?.fist&&sel){
+      if(!grab) grab={dx:sel.x-R.mid.x,dy:sel.y-R.mid.y,from:R.mid,t:performance.now(),moved:false};
+      grab.miss=0;
+      if(dist(R.mid,grab.from)>W*.04) grab.moved=true;
+      if(grab.moved){
+        sel.x+=(R.mid.x+grab.dx-sel.x)*.45; sel.y+=(R.mid.y+grab.dy-sel.y)*.45; say('Box move ho raha hai');
+      }else{
+        const left=3-(performance.now()-grab.t)/1000;
+        say('Mitane ke liye roke rakho: '+Math.ceil(left));
+        if(left<=0){boxes.splice(boxes.indexOf(sel),1);sel=null;grab=null}
+      }
+    }else if(grab&&++grab.miss>6) grab=null;
+    const target=sel||boxes.at(-1);
+    if(target&&L?.open){
+      target.yaw+=((L.mid.x/W-.5)*5-target.yaw)*.15;
+      target.pitch+=((.5-L.mid.y/H)*3-target.pitch)*.15; say('Ghuma rahe ho');
+    }
+    const V=hs.find(h=>h.v);
+    if(target&&V&&vY!==null){target.d=Math.max(5,target.d+(vY-V.mid.y)*1.5);say('Depth badal rahe ho')}
+    vY=V?V.mid.y:null;
   }
   fists=a?.fist&&b?.fist?fists+1:0;
-  if(fists>20){boxes.length=0;making=null}
+  if(fists>20){boxes.length=0;making=sel=grab=null}
   boxes.forEach(x=>draw(g,x,W));
   g.fillStyle='#7df9ff';
   hs.forEach(h=>{g.beginPath();g.arc(h.at.x,h.at.y,h.pinch?W/110:W/250,0,7);g.fill()});
 }
 
+$('swap').onclick=()=>swap=!swap;
 $('start').onclick=async()=>{
   try{
     v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});
